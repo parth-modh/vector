@@ -23,7 +23,6 @@ use crate::{
 
 #[derive(Clone)]
 pub struct S3RequestOptions {
-    pub bucket: String,
     pub filename_time_format: String,
     pub filename_append_uuid: bool,
     pub filename_extension: Option<String>,
@@ -105,7 +104,7 @@ impl RequestBuilder<(S3PartitionKey, Vec<Event>)> for S3RequestOptions {
 
         S3Request {
             body: payload.into_payload(),
-            bucket: self.bucket.clone(),
+            bucket: s3metadata.partition_key.bucket.clone(),
             metadata: s3metadata,
             request_metadata,
             content_encoding: self.compression.content_encoding(),

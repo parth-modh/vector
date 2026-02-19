@@ -41,7 +41,16 @@ pub struct S3SinkConfig {
     /// The S3 bucket name.
     ///
     /// This must not include a leading `s3://` or a trailing `/`.
+    ///
+    /// When this is a [template][template_syntax], it is rendered per event so that events can be
+    /// written to different buckets (e.g. `{{ .bucket }}` or `{{ env }}-logs`). When the template
+    /// contains no placeholders, all events go to the same bucket.
+    ///
+    /// [template_syntax]: https://vector.dev/docs/reference/configuration/template-syntax/
+    #[configurable(metadata(docs::templateable))]
     #[configurable(metadata(docs::examples = "my-bucket"))]
+    #[configurable(metadata(docs::examples = "{{ .bucket }}"))]
+    #[configurable(metadata(docs::examples = "{{ env }}-logs"))]
     pub bucket: String,
 
     /// A prefix to apply to all object keys.
@@ -230,6 +239,7 @@ impl S3SinkConfig {
         // Configure our partitioning/batching.
         let batch_settings = self.batch.into_batcher_settings()?;
 
+        let bucket_template = Template::try_from(self.bucket.clone())?;
         let key_prefix = Template::try_from(self.key_prefix.clone())?.with_tz_offset(offset);
 
         let ssekms_key_id = self
@@ -240,12 +250,12 @@ impl S3SinkConfig {
             .map(|ssekms_key_id| Template::try_from(ssekms_key_id.as_str()))
             .transpose()?;
 
-        let partitioner = S3KeyPartitioner::new(key_prefix, ssekms_key_id, None);
+        let partitioner =
+            S3KeyPartitioner::new(bucket_template, key_prefix, ssekms_key_id, None);
 
         let (transformer, encoder) = self.encoding.build_encoder(SinkType::MessageBased)?;
 
         let request_options = S3RequestOptions {
-            bucket: self.bucket.clone(),
             api_options: self.options.clone(),
             filename_extension: self.filename_extension.clone(),
             filename_time_format: self.filename_time_format.clone(),
@@ -261,7 +271,14 @@ impl S3SinkConfig {
     }
 
     pub fn build_healthcheck(&self, client: S3Client) -> crate::Result<Healthcheck> {
-        s3_common::config::build_healthcheck(self.bucket.clone(), client)
+        let bucket_template = Template::try_from(self.bucket.clone())?;
+        // When bucket is a template, try to render with a default event for healthcheck.
+        // If the template requires event fields, skip the healthcheck so startup still succeeds.
+        let default_event = crate::event::Event::from(crate::event::LogEvent::default());
+        match bucket_template.render_string(&default_event) {
+            Ok(bucket) => s3_common::config::build_healthcheck(bucket, client),
+            Err(_) => Ok(Box::pin(async { Ok(()) })),
+        }
     }
 
     pub async fn create_service(&self, proxy: &ProxyConfig) -> crate::Result<S3Service> {

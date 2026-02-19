@@ -4,12 +4,14 @@ use crate::{internal_events::TemplateRenderingError, template::Template};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct S3PartitionKey {
+    pub bucket: String,
     pub key_prefix: String,
     pub ssekms_key_id: Option<String>,
 }
 
 /// Partitions items based on the generated key for the given event.
 pub struct S3KeyPartitioner {
+    bucket_template: Template,
     key_prefix_template: Template,
     ssekms_key_id_template: Option<Template>,
     dead_letter_key_prefix: Option<String>,
@@ -17,11 +19,13 @@ pub struct S3KeyPartitioner {
 
 impl S3KeyPartitioner {
     pub const fn new(
+        bucket_template: Template,
         key_prefix_template: Template,
         ssekms_key_id_template: Option<Template>,
         dead_letter_key_prefix: Option<String>,
     ) -> Self {
         Self {
+            bucket_template,
             key_prefix_template,
             ssekms_key_id_template,
             dead_letter_key_prefix,
@@ -34,6 +38,18 @@ impl Partitioner for S3KeyPartitioner {
     type Key = Option<S3PartitionKey>;
 
     fn partition(&self, item: &Self::Item) -> Self::Key {
+        let bucket = self
+            .bucket_template
+            .render_string(item)
+            .map_err(|error| {
+                emit!(TemplateRenderingError {
+                    error,
+                    field: Some("bucket"),
+                    drop_event: true,
+                });
+            })
+            .ok()?;
+
         let key_prefix = self
             .key_prefix_template
             .render_string(item)
@@ -70,6 +86,7 @@ impl Partitioner for S3KeyPartitioner {
             .transpose()
             .ok()?;
         Some(S3PartitionKey {
+            bucket,
             key_prefix,
             ssekms_key_id,
         })
